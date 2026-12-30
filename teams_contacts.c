@@ -222,7 +222,11 @@ teams_get_icon_now(PurpleBuddy *buddy)
 		gchar *self_guid_escaped = g_strdup(purple_url_encode(self_guid));
 		//https://teams.microsoft.com/api/mt/apac/beta/users/.../profilepicturev2?displayname=Eion%20Robb&size=HR96x96
 		//https://teams.microsoft.com/api/mt/part/au-01/beta/users/...myid.../profilepicturev2/8:orgid:userid?displayname=Eion%20Robb&size=HR196x196&ETag=1704940983743
-		url = g_strdup_printf("https://" TEAMS_BASE_ORIGIN_HOST TEAMS_PROFILES_PREFIX "users/%s/profilepicturev2/%s%s?size=HR128x128", self_guid_escaped, teams_user_url_prefix(buddy_name), purple_url_encode(buddy_name));
+		gchar *picture_path = g_strdup_printf(TEAMS_PROFILES_PREFIX "users/%s/profilepicturev2/%s%s?size=HR128x128", self_guid_escaped, teams_user_url_prefix(buddy_name), purple_url_encode(buddy_name));
+		gchar *region_path = teams_region_url_path(sa, picture_path);
+		url = g_strconcat("https://" TEAMS_BASE_ORIGIN_HOST, region_path, NULL);
+		g_free(region_path);
+		g_free(picture_path);
 
 		g_free(self_guid_escaped);
 
@@ -376,8 +380,31 @@ teams_img_msg_context_find_conv(SkypeImgMsgContext *ctx)
 {
 	if (ctx->conv_name == NULL)
 		return NULL;
-	if (ctx->conv_is_chat)
-		return PURPLE_CONVERSATION(purple_conversations_find_chat_with_account(ctx->conv_name, ctx->account));
+	if (ctx->conv_is_chat) {
+		PurpleChatConversation *chatconv = purple_conversations_find_chat_with_account(ctx->conv_name, ctx->account);
+		PurpleConnection *pc;
+		TeamsAccount *sa;
+		const gchar *buddyid;
+
+		if (chatconv != NULL)
+			return PURPLE_CONVERSATION(chatconv);
+
+		/* A one-to-one thread shown as a group chat at first has moved to its IM since:
+		 * see teams_close_mistaken_group_chat() */
+		pc = purple_account_get_connection(ctx->account);
+		sa = pc != NULL ? purple_connection_get_protocol_data(pc) : NULL;
+		if (sa == NULL || !teams_account_is_live(sa) || sa->chat_to_buddy_lookup == NULL)
+			return NULL;
+		buddyid = g_hash_table_lookup(sa->chat_to_buddy_lookup, ctx->conv_name);
+		if (buddyid == NULL)
+			return NULL;
+		/* The chat may have shown nothing yet (a picture as the thread's first message is
+		 * written when it has arrived), and then nothing opened the IM */
+		PurpleIMConversation *imconv = purple_conversations_find_im_with_account(buddyid, ctx->account);
+		if (imconv == NULL)
+			imconv = purple_im_conversation_new(ctx->account, buddyid);
+		return PURPLE_CONVERSATION(imconv);
+	}
 	return PURPLE_CONVERSATION(purple_conversations_find_im_with_account(ctx->conv_name, ctx->account));
 }
 
